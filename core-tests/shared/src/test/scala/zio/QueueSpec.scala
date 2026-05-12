@@ -629,6 +629,53 @@ object QueueSpec extends ZIOBaseSpec {
         res   <- p.await
       } yield assert(res)(isTrue)
     },
+    test("shutdownCause is first-winner and fails future queue operations") {
+      val boom  = new RuntimeException("boom")
+      val other = new RuntimeException("other")
+      for {
+        queue        <- Queue.bounded[Int](10)
+        _            <- queue.offerAll(List(1, 2, 3))
+        remaining    <- queue.shutdownCause(Cause.die(boom))
+        _            <- queue.awaitShutdown
+        repeatedExit <- queue.shutdownCause(Cause.die(other)).exit
+        takeExit     <- queue.take.exit
+        offerExit    <- queue.offer(4).exit
+        sizeExit     <- queue.size.exit
+        takeAllExit  <- queue.takeAll.exit
+        takeUpToExit <- queue.takeUpTo(1).exit
+        pollExit     <- queue.poll.exit
+      } yield assert(remaining)(equalTo(Chunk(1, 2, 3))) &&
+        assert(repeatedExit)(dies(equalTo(boom))) &&
+        assert(takeExit)(dies(equalTo(boom))) &&
+        assert(offerExit)(dies(equalTo(boom))) &&
+        assert(sizeExit)(dies(equalTo(boom))) &&
+        assert(takeAllExit)(dies(equalTo(boom))) &&
+        assert(takeUpToExit)(dies(equalTo(boom))) &&
+        assert(pollExit)(dies(equalTo(boom)))
+    },
+    test("shutdownCause fails pending takers with the supplied cause") {
+      val boom = new RuntimeException("boom")
+      for {
+        queue     <- Queue.bounded[Int](3)
+        fiber     <- queue.take.fork
+        _         <- waitForSize(queue, -1)
+        remaining <- queue.shutdownCause(Cause.die(boom))
+        exit      <- fiber.await
+      } yield assert(remaining)(isEmpty) &&
+        assert(exit)(dies(equalTo(boom)))
+    },
+    test("shutdownCause fails backpressured offerers with the supplied cause") {
+      val boom = new RuntimeException("boom")
+      for {
+        queue     <- Queue.bounded[Int](1)
+        _         <- queue.offer(1)
+        fiber     <- queue.offer(2).fork
+        _         <- waitForSize(queue, 2)
+        remaining <- queue.shutdownCause(Cause.die(boom))
+        exit      <- fiber.await
+      } yield assert(remaining)(equalTo(Chunk(1))) &&
+        assert(exit)(dies(equalTo(boom)))
+    },
     test("dropping strategy with offerAll") {
       for {
         capacity <- ZIO.succeed(4)
